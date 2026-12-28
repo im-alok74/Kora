@@ -9,7 +9,8 @@ import ExtrasPanel from './extras-panel';
 
 type Overview = {
   party: { id: string; kind: string; name: string; gstin: string | null; phone: string | null; email: string | null; stateCode: string; address: Record<string, string>; since: string; archived: boolean };
-  summary: { billedPaise: string; invoices: number; lastBilled: string | null; outstandingPaise: string; overduePaise: string; openInvoices: number; maxDaysLate: number; receivedPaise: string; averageDaysToPay: number | null };
+  summary: { billedPaise: string; invoices: number; lastBilled: string | null; outstandingPaise: string; overduePaise: string; openInvoices: number; maxDaysLate: number; receivedPaise: string; averageDaysToPay: number | null;
+    paymentRecord?: { risk: 'unknown' | 'low' | 'medium' | 'high'; judged: number; onTime: number; late: number; averageDaysLate: number | null; summary: string } };
   documents: { id: string; number: string | null; doc_type: string; status: string; doc_date: string; total_paise: string; payment_status: string; currency: string }[];
   payments: { id: string; received_on: string; amount_paise: string; method: string; note: string | null }[];
 };
@@ -20,6 +21,7 @@ type Contact = { id: string; name: string; designation: string | null; email: st
 type PartyAddress = { id: string; label: string; address: Record<string, string>; state_code: string; is_default_billing: boolean; is_default_shipping: boolean };
 const EMPTY_CONTACT = { name: '', designation: '', email: '', phone: '' };
 const EMPTY_ADDRESS = { label: '', line1: '', line2: '', city: '', pincode: '', stateCode: '' };
+const RISK_LABEL = { low: 'Low risk', medium: 'Some risk', high: 'High risk', unknown: '' } as const;
 const stateName = (c: string) => (c === '96' ? 'Outside India' : STATE_NAMES[c] ?? c);
 const oneLine = (a: Record<string, string>) => [a?.line1, a?.line2, a?.city, a?.pincode].filter(Boolean).join(', ');
 
@@ -89,6 +91,14 @@ export default function Customer({ params }: { params: Promise<{ id: string }> }
           <div className="stat"><div className="label">Invoices</div><div className="value">{s.invoices}</div></div>
           <div className="stat"><div className="label">Usually pays in</div><div className="value">{s.averageDaysToPay === null ? 'No data' : `${s.averageDaysToPay} days`}</div></div>
         </div>
+        {s.paymentRecord && (
+          <section className="panel" aria-label="Payment record">
+            <p className="section-label">Payment record</p>
+            <p style={{ margin: 0 }}>
+              {s.paymentRecord.risk !== 'unknown' && <span className={`chip ${s.paymentRecord.risk === 'low' ? 'paid' : s.paymentRecord.risk === 'high' ? 'cancelled' : 'issued'}`} style={{ marginRight: 8 }}>{RISK_LABEL[s.paymentRecord.risk]}</span>}
+              <span className={s.paymentRecord.risk === 'unknown' ? 'muted' : undefined}>{s.paymentRecord.summary}</span>
+            </p>
+          </section>)}
         <div className="panel"><p className="section-label">Recent documents</p>
           {d.documents.length === 0 ? <p className="muted">Nothing billed to this customer yet.</p> : (
             <ul className="plain">{d.documents.slice(0, 6).map((x) => (<li key={x.id}><span><a href={`/app/invoices/${x.id}`}>{x.number ?? 'Draft'}</a> · {DOC_LABEL[x.doc_type] ?? x.doc_type} · {x.doc_date}</span><span>{rupees(x.total_paise)}</span></li>))}</ul>)}

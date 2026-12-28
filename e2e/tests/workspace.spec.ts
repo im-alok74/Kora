@@ -117,6 +117,7 @@ test('documents can be sorted, selected and issued together, and a customer has 
   await page.getByRole('link', { name: 'Bulk Buyer' }).click();
   await expect(page.getByRole('heading', { name: 'Bulk Buyer', exact: true })).toBeVisible();
   await expect(page.getByTestId('owed')).toHaveText('Rs 118.00');
+  await expect(page.getByRole('region', { name: 'Payment record' })).toContainText('Not enough paid or overdue invoices yet');
   await page.getByRole('tab', { name: 'Documents' }).click();
   await expect(page.getByRole('table', { name: 'Documents' })).toContainText('INV/');
   await page.getByRole('tab', { name: 'Details' }).click();
