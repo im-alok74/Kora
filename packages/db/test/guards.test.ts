@@ -10,9 +10,21 @@ import { makeTestDb, type TestDb } from '../src/testing.js';
 const files = () => readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
 const number = (f: string) => f.slice(0, 4);
 
+// Files taken out of the folder on purpose, each with the reason. A database that already applied one keeps its row in
+// schema_migration and nothing else happens, because the runner checks by name.
+const RETIRED: Record<string, string> = {
+  // A merge brought back the old name of 0184 next to 0183_payment_idempotency. Same single statement as 0184, which is
+  // safe to run twice, so dropping the copy changes nothing on any database.
+  '0183_payment_operation_force_rls.sql': '0184_payment_operation_force_rls.sql',
+};
+
 describe('migration files', () => {
   it('are named NNNN_words.sql', () => {
     expect(files().filter((f) => !/^\d{4}_[a-z0-9_]+\.sql$/.test(f))).toEqual([]);
+  });
+
+  it('retire a file only when the file that replaces it is still there', () => {
+    expect(Object.entries(RETIRED).filter(([gone, kept]) => files().includes(gone) || !files().includes(kept))).toEqual([]);
   });
 
   it('never share a number (two branches that both took the next one would otherwise apply in an order nobody chose)', () => {
@@ -30,7 +42,7 @@ describe('migration files', () => {
     const mine = files();
     const reused = mine.filter((f) => !onMain.includes(f) && onMain.some((m) => number(m) === number(f)));
     const changed = mine.filter((f) => onMain.includes(f) && git('diff', '--name-only', base!, '--', `migrations/${f}`).trim() !== '');
-    const removed = onMain.filter((f) => !mine.includes(f));
+    const removed = onMain.filter((f) => !mine.includes(f) && !RETIRED[f]);
     expect({ reused, changed, removed }).toEqual({ reused: [], changed: [], removed: [] });
   });
 });

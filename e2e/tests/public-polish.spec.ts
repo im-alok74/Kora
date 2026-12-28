@@ -142,8 +142,8 @@ test('the tabs control a labelled panel', async ({ page }) => {
   await expect(page.getByRole('tabpanel', { name: 'Create account' })).toBeVisible();
 });
 
-// B-3: with nothing stored, the device setting decides; a stored choice always wins.
-test('the theme follows the device setting until the visitor chooses', async ({ browser }) => {
+// B-3, revised 1 Nov: light is the default whatever the device says; a stored choice always wins.
+test('the theme is light by default on any device, and a stored choice wins', async ({ browser }) => {
   const theme = async (scheme: 'dark' | 'light', stored?: string) => {
     const ctx = await browser.newContext({ colorScheme: scheme });
     if (stored) await ctx.addInitScript((t) => localStorage.setItem('kora-theme', t), stored);
@@ -153,7 +153,7 @@ test('the theme follows the device setting until the visitor chooses', async ({ 
     await ctx.close();
     return v;
   };
-  expect(await theme('dark')).toBe('dark');
+  expect(await theme('dark')).toBe('light');
   expect(await theme('light')).toBe('light');
   expect(await theme('dark', 'light')).toBe('light');
   expect(await theme('light', 'dark')).toBe('dark');
