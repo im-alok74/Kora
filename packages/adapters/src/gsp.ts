@@ -43,7 +43,21 @@ export interface GspClient {
   generateEwayBill(payload: Record<string, unknown>): Promise<EwayResult>;
   /** Cancels an e-way bill, only possible within 24 hours of generation and before the goods move. */
   cancelEwayBill(a: { ewbNo: string; reason: EwayCancelReason; remark: string }): Promise<{ ewbNo: string; cancelDate: string }>;
+  /** Extends a bill's validity, only from 8 hours before it runs out to 8 hours after. The body is the portal's EXTENDVALIDITY JSON. */
+  extendEwayBill(a: EwayExtension): Promise<{ ewbNo: string; updatedDate: string; validUpto: string }>;
 }
+
+/**
+ * The portal's extend-validity request (docs.ewaybillgst.gov.in, API 1.03, "Extend Validity"). transMode 1 to 4 means the goods
+ * are moving (consignmentStatus M, transitType empty); 5 means they are in transit (consignmentStatus T, transitType R, W or O).
+ */
+export interface EwayExtension {
+  ewbNo: number; vehicleNo: string; fromPlace: string; fromState: number; fromPincode: number; remainingDistance: number;
+  transDocNo: string; transDocDate: string; transMode: '1' | '2' | '3' | '4' | '5'; extnRsnCode: EwayExtendReason; extnRemarks: string;
+  consignmentStatus: 'M' | 'T'; transitType: '' | 'R' | 'W' | 'O'; addressLine1: string; addressLine2: string; addressLine3: string;
+}
+/** 1 natural calamity, 2 law and order, 4 transshipment, 5 accident, 99 other (the portal's master codes list). */
+export type EwayExtendReason = 1 | 2 | 4 | 5 | 99;
 
 export interface EwayResult {
   ewbNo: string;
@@ -128,6 +142,13 @@ export function createHttpGsp(cfg: { baseUrl: string; token?: string; timeoutMs?
       const r = await call<any>('POST', '/ewaybill/cancel', { ewbNo: Number(a.ewbNo), cancelRsnCode: Number(a.reason), cancelRmrk: a.remark });
       if (r.Status === 1 && r.Data) return { ewbNo: String(r.Data.ewayBillNo), cancelDate: ewayDateToIso(r.Data.cancelDate) };
       throw new GspError('validation', r.ErrorCode ?? 'UNKNOWN', r.ErrorMessage ?? 'The portal refused the cancellation.');
+    },
+    async extendEwayBill(a) {
+      const r = await call<any>('POST', '/ewaybill/extend', a);
+      if (r.Status === 1 && r.Data) return { ewbNo: String(r.Data.ewayBillNo), updatedDate: ewayDateToIso(r.Data.updatedDate), validUpto: ewayDateToIso(r.Data.validUpto) };
+      const code = r.ErrorCode ?? 'UNKNOWN';
+      if (['5001', '5002', '503'].includes(code)) throw new GspError('transient', code, r.ErrorMessage ?? 'Portal busy');
+      throw new GspError('validation', code, r.ErrorMessage ?? 'The portal refused to extend the e-way bill.');
     },
     async getIrnByDocument(a) {
       const q = new URLSearchParams({ gstin: a.sellerGstin, typ: a.docType, no: a.docNo, dt: a.docDate });

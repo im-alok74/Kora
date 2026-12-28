@@ -3,7 +3,7 @@ import { createHttpGsp, EWAY_THRESHOLD_PAISE, ewayDateToIso, ewayUnit, ewayValid
 import { gstinCheckChar } from '@kora/tax';
 import { makeTestDb, type TestDb } from '@kora/db/src/testing.js';
 import {
-  addMember, cancelEwayBill, createBusiness, createEwayBill, createParty, ewayAdvice, ewayOverview, ewayPortalJson, issueDocument, resolveTenant, saveDraft, updateBusinessProfile,
+  addMember, cancelEwayBill, createBusiness, createEwayBill, createParty, ewayAdvice, ewayExtendWindow, ewayOverview, extendEwayBill, ewayPortalJson, issueDocument, resolveTenant, saveDraft, updateBusinessProfile,
   type TenantSession,
 } from '../src/index.js';
 
@@ -150,6 +150,53 @@ describe('making an e-way bill for an issued invoice', () => {
     // a bill older than a day cannot be cancelled
     const second = (await ewayOverview(db.web, owner, id)).bills.find((b) => b.status === 'active')!.id as string;
     await expect(cancelEwayBill(db.web, owner, gsp(), second, { reason: 'other', remark: 'late' }, new Date(clock.getTime() + 25 * 3600_000))).rejects.toThrow(/within 24 hours/);
+  });
+  it('extends a bill only in the 8 hours either side of its end, with where the goods are and what is left of the trip', async () => {
+    const start = clock;
+    try {
+      const id = await invoice(ka, [{ name: 'Steel rods', hsn: '7214', qty: '10', rate: '6000' }]);
+      const made = await createEwayBill(db.web, owner, gsp(), id, transport);
+      const billId = (await ewayOverview(db.web, owner, id)).bills[0]!.id as string;
+      const end = new Date(made.validUntil).getTime();
+      const flood = { reason: 'natural_calamity', remark: 'Flood on NH48', place: 'Belagavi', stateCode: '29', pincode: '590001', remainingKm: '300', mode: '1', vehicleNo: 'MH12AB1234' };
+      // too early: the window opens 8 hours before the end
+      await expect(extendEwayBill(db.web, owner, gsp(), billId, flood, new Date(end - 9 * 3600_000))).rejects.toThrow(/can be extended from .*8 hours before it runs out/);
+      // what the portal would refuse is stopped here, in words
+      const inWindow = new Date(end - 2 * 3600_000);
+      await expect(extendEwayBill(db.web, owner, gsp(), billId, { ...flood, reason: 'bored' }, inWindow)).rejects.toThrow(/Choose why/);
+      await expect(extendEwayBill(db.web, owner, gsp(), billId, { ...flood, remainingKm: '900' }, inWindow)).rejects.toThrow(/cannot be more than the 840 km/);
+      await expect(extendEwayBill(db.web, owner, gsp(), billId, { ...flood, vehicleNo: '' }, inWindow)).rejects.toThrow(/By road, give the vehicle number/);
+      await expect(extendEwayBill(db.web, owner, gsp(), billId, { ...flood, mode: '2', vehicleNo: '' }, inWindow)).rejects.toThrow(/transport document number/);
+      await expect(extendEwayBill(db.web, owner, gsp(), billId, { ...flood, mode: '5', vehicleNo: '' }, inWindow)).rejects.toThrow(/where the goods are waiting/);
+      await expect(extendEwayBill(db.web, owner, gsp(), billId, { ...flood, pincode: '59000' }, inWindow)).rejects.toThrow(/pincode .* 6 digits/);
+      await expect(extendEwayBill(db.web, accountant, gsp(), billId, flood, inWindow)).rejects.toThrow();
+      // in the window: the partner gives a new end, worked out from the distance left (300 km is 2 days)
+      clock = inWindow;
+      const r = await extendEwayBill(db.web, owner, gsp(), billId, flood, inWindow);
+      expect(new Date(r.validUntil).getTime()).toBe(end + 2 * 24 * 3600_000);
+      const after = (await ewayOverview(db.web, owner, id)).bills[0]!;
+      expect(after).toMatchObject({ status: 'extended', vehicle_no: 'MH12AB1234' });
+      expect(new Date(after.valid_until as string).getTime()).toBe(end + 2 * 24 * 3600_000);
+      // waiting in a warehouse: no vehicle needed, and the vehicle already on the bill stays
+      const nextWindow = new Date(new Date(r.validUntil).getTime() + 3600_000);
+      clock = nextWindow;
+      await extendEwayBill(db.web, owner, gsp(), billId, { ...flood, reason: 'transshipment', mode: '5', transitType: 'W', vehicleNo: '', remainingKm: '300' }, nextWindow);
+      expect((await ewayOverview(db.web, owner, id)).bills[0]).toMatchObject({ status: 'extended', vehicle_no: 'MH12AB1234', trans_mode: '1' });
+      // too late: 8 hours after the end the bill is closed for good
+      const latest = (await ewayOverview(db.web, owner, id)).bills[0]!;
+      await expect(extendEwayBill(db.web, owner, gsp(), billId, flood, new Date(new Date(latest.valid_until as string).getTime() + 9 * 3600_000))).rejects.toThrow(/time to extend this bill has passed/);
+    } finally { clock = start; }
+  });
+  it('works out the extension window, and never past 360 days from the day the bill was made', () => {
+    const made = new Date('2026-01-01T00:00:00Z');
+    const b = { status: 'active', valid_until: '2026-01-06T00:00:00Z', generated_at: made };
+    expect(ewayExtendWindow(b, new Date('2026-01-05T15:00:00Z')).open).toBe(false);
+    expect(ewayExtendWindow(b, new Date('2026-01-05T16:00:00Z')).open).toBe(true);
+    expect(ewayExtendWindow(b, new Date('2026-01-06T08:00:00Z')).open).toBe(true);
+    expect(ewayExtendWindow(b, new Date('2026-01-06T08:00:01Z')).open).toBe(false);
+    expect(ewayExtendWindow({ ...b, status: 'cancelled' }, new Date('2026-01-06T00:00:00Z')).open).toBe(false);
+    const old = { status: 'extended', valid_until: '2026-12-27T00:00:00Z', generated_at: made };
+    expect(ewayExtendWindow(old, new Date('2026-12-27T00:00:00Z')).closesAt).toBe(new Date(made.getTime() + 360 * 24 * 3600_000).toISOString());
   });
   it('gives the JSON for the portal\'s own upload page, and only for a document that passes', async () => {
     const id = await invoice(ka, [{ name: 'Steel rods', hsn: '7214', qty: '10', rate: '6000' }]);

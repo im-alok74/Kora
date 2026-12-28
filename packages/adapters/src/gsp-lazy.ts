@@ -21,5 +21,6 @@ export function createLazyGsp(env: Record<string, string | undefined> = process.
     getIrnByDocument: async (a) => get().getIrnByDocument(a),
     generateEwayBill: async (p) => get().generateEwayBill(p),
     cancelEwayBill: async (a) => get().cancelEwayBill(a),
+    extendEwayBill: async (a) => get().extendEwayBill(a),
   };
 }

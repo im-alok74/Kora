@@ -1,8 +1,14 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
+import { STATE_NAMES } from '@kora/tax';
 import { api } from '../lib/client';
 
-type Bill = { id: string; ewb_number: string | null; status: string; valid_until: string | null; vehicle_no: string | null; distance_km: number | null; error_message: string | null; generated_at: string | null; cancel_reason: string | null };
+type Bill = { id: string; ewb_number: string | null; status: string; valid_until: string | null; vehicle_no: string | null; distance_km: number | null; error_message: string | null; generated_at: string | null; cancel_reason: string | null;
+  extend?: { open: boolean; opensAt: string | null; closesAt: string | null } };
+type Extend = { id: string; reason: string; remark: string; place: string; stateCode: string; pincode: string; remainingKm: string; mode: string; vehicleNo: string; transDocNo: string; transDocDate: string; transitType: string };
+const EXTEND_REASONS: [string, string][] = [['natural_calamity', 'Natural calamity'], ['law_and_order', 'Law and order'], ['transshipment', 'Transshipment'], ['accident', 'Accident'], ['other', 'Other']];
+const NOW_MODES: [string, string][] = [['1', 'Road'], ['2', 'Rail'], ['3', 'Air'], ['4', 'Ship'], ['5', 'Waiting, not moving']];
+const when = (iso: string) => new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 type Overview = { advice: { applies: boolean; supported: boolean; message: string }; bills: Bill[]; problems: { code: string; message: string }[] };
 const MODES: [string, string][] = [['1', 'Road'], ['2', 'Rail'], ['3', 'Air'], ['4', 'Ship']];
 const STATUS: Record<string, string> = { active: 'Active', extended: 'Extended', cancelled: 'Cancelled', failed: 'Not made', pending: 'Waiting' };
@@ -16,6 +22,8 @@ export default function EwayPanel({ documentId, canWrite }: { documentId: string
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [cancel, setCancel] = useState<{ id: string; reason: string; remark: string } | null>(null);
+  const [ext, setExt] = useState<Extend | null>(null);
+  const setE = (k: keyof Extend) => (e: { target: { value: string } }) => setExt(ext && { ...ext, [k]: e.target.value });
 
   const load = useCallback(async () => { setO(await api(`/api/documents/${documentId}/eway`)); }, [documentId]);
   useEffect(() => { void load().catch((e) => setErr(e.message)); }, [load]);
@@ -38,7 +46,43 @@ export default function EwayPanel({ documentId, canWrite }: { documentId: string
           <tbody>{o.bills.map((b) => (
             <tr key={b.id}><td>{b.ewb_number ?? '-'}</td><td>{STATUS[b.status] ?? b.status}{b.error_message ? <span className="muted"> · {b.error_message}</span> : null}{b.cancel_reason ? <span className="muted"> · {b.cancel_reason}</span> : null}</td>
               <td>{b.valid_until ? new Date(b.valid_until).toLocaleString('en-IN') : ''}</td><td>{b.vehicle_no ?? ''}</td>
-              <td className="n">{canWrite && ['active', 'extended'].includes(b.status) && <button className="link" onClick={() => setCancel({ id: b.id, reason: 'mistake', remark: '' })}>Cancel</button>}</td></tr>))}</tbody></table>)}
+              <td className="n">
+                {canWrite && b.extend?.open && <button className="link" onClick={() => { setCancel(null); setExt({ id: b.id, reason: 'natural_calamity', remark: '', place: '', stateCode: '', pincode: '', remainingKm: '', mode: '1', vehicleNo: b.vehicle_no ?? '', transDocNo: '', transDocDate: '', transitType: 'R' }); }}>Extend</button>}
+                {canWrite && ['active', 'extended'].includes(b.status) && <button className="link" onClick={() => { setExt(null); setCancel({ id: b.id, reason: 'mistake', remark: '' }); }}>Cancel</button>}
+                {canWrite && !b.extend?.open && b.extend?.opensAt && new Date(b.extend.opensAt) > new Date() && <span className="muted"> · can be extended from {when(b.extend.opensAt)}</span>}
+              </td></tr>))}</tbody></table>)}
+      {ext && canWrite && (
+        <form aria-label="Extend the e-way bill" onSubmit={(e) => { e.preventDefault(); void run(async () => {
+          const { id, ...body } = ext;
+          const r = await api(`/api/documents/${documentId}/eway/${id}/extend`, { body });
+          setExt(null); await load(); setMsg(`E-way bill extended. It is now valid until ${when(r.validUntil)}.`);
+        }); }}>
+          <h3 style={{ marginTop: 14 }}>More time for this bill</h3>
+          <div className="row">
+            <div><label htmlFor="ex-why">Why</label><select id="ex-why" value={ext.reason} onChange={setE('reason')}>{EXTEND_REASONS.map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+            <div><label htmlFor="ex-rem">Remark</label><input id="ex-rem" maxLength={50} value={ext.remark} onChange={setE('remark')} required placeholder="Flood on NH48" /></div>
+          </div>
+          <div className="row">
+            <div><label htmlFor="ex-place">Where the goods are now</label><input id="ex-place" maxLength={50} value={ext.place} onChange={setE('place')} required /></div>
+            <div><label htmlFor="ex-state">State</label><select id="ex-state" value={ext.stateCode} onChange={setE('stateCode')} required><option value="">Choose</option>
+              {Object.entries(STATE_NAMES).filter(([c]) => !['96', '97', '99'].includes(c)).map(([c, n]) => <option key={c} value={c}>{n}</option>)}</select></div>
+            <div><label htmlFor="ex-pin">Pincode</label><input id="ex-pin" inputMode="numeric" maxLength={6} value={ext.pincode} onChange={setE('pincode')} required /></div>
+            <div><label htmlFor="ex-km">Km still to go</label><input id="ex-km" inputMode="numeric" value={ext.remainingKm} onChange={setE('remainingKm')} required /></div>
+          </div>
+          <div className="row">
+            <div><label htmlFor="ex-mode">The goods are</label><select id="ex-mode" value={ext.mode} onChange={setE('mode')}>{NOW_MODES.map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+            {ext.mode === '1' && <div><label htmlFor="ex-veh">Vehicle number</label><input id="ex-veh" value={ext.vehicleNo} onChange={setE('vehicleNo')} placeholder="MH12AB1234" required /></div>}
+            {['2', '3', '4'].includes(ext.mode) && <>
+              <div><label htmlFor="ex-doc">Transport document number</label><input id="ex-doc" maxLength={15} value={ext.transDocNo} onChange={setE('transDocNo')} required /></div>
+              <div><label htmlFor="ex-dd">Transport document date</label><input id="ex-dd" type="date" value={ext.transDocDate} onChange={setE('transDocDate')} /></div></>}
+            {ext.mode === '5' && <div><label htmlFor="ex-tt">Waiting where</label><select id="ex-tt" value={ext.transitType} onChange={setE('transitType')}><option value="R">On the road</option><option value="W">In a warehouse</option><option value="O">Somewhere else</option></select></div>}
+          </div>
+          <div className="row" style={{ justifyContent: 'flex-start' }}>
+            <button disabled={busy} style={{ flex: 'none' }}>Extend the bill</button>
+            <button type="button" className="secondary" style={{ flex: 'none' }} onClick={() => setExt(null)}>Close</button>
+          </div>
+          <p className="muted">The portal allows this from 8 hours before the bill runs out to 8 hours after. The new end date depends on the distance still to go.</p>
+        </form>)}
       {cancel && canWrite && (
         <form onSubmit={(e) => { e.preventDefault(); void run(async () => { await api(`/api/documents/${documentId}/eway/${cancel.id}/cancel`, { body: { reason: cancel.reason, remark: cancel.remark } }); setCancel(null); await load(); setMsg('E-way bill cancelled.'); }); }}>
           <div className="row">

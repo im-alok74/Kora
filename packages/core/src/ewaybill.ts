@@ -1,4 +1,5 @@
-import { ewayUnit, isGspError, validateEwayPayload, EWAY_THRESHOLD_PAISE, type EwayCancelReason, type EwayPayload, type EwayProblem, type GspClient } from '@kora/adapters';
+import { ewayUnit, isGspError, validateEwayPayload, EWAY_THRESHOLD_PAISE, VEHICLE_NUMBER, type EwayCancelReason, type EwayExtendReason, type EwayPayload, type EwayProblem, type GspClient } from '@kora/adapters';
+import { STATE_NAMES } from '@kora/tax';
 import type { Sql } from '@kora/db';
 import { getDocumentTx } from './documents.js';
 import { inTenant, type TenantSession } from './tenancy.js';
@@ -90,7 +91,8 @@ export async function ewayOverview(sql: Sql, t: TenantSession, documentId: strin
     const bills = await tx`select id, ewb_number, status, valid_until, vehicle_no, transporter_id, distance_km, trans_mode, error_message, generated_at, cancelled_at, cancel_reason, created_at
                              from eway_bill where document_id = ${documentId} order by created_at desc`;
     const built = transport ? buildEwayPayload({ ...d, transport }) : null;
-    return { advice: ewayAdvice(d.doc, d.lines), bills, payload: built?.payload ?? null, problems: built?.problems ?? [] };
+    const now = new Date();
+    return { advice: ewayAdvice(d.doc, d.lines), bills: bills.map((b) => Object.assign(b, { extend: ewayExtendWindow(b as any, now) })), payload: built?.payload ?? null, problems: built?.problems ?? [] };
   });
 }
 
@@ -159,6 +161,93 @@ export async function cancelEwayBill(sql: Sql, t: TenantSession, gsp: GspClient,
   }
   await inTenant(sql, t, 'einvoice.submit', (tx) => tx`update eway_bill set status = 'cancelled', cancelled_at = now(), cancel_reason = ${remark} where id = ${ewayId}`);
   return { ok: true };
+}
+
+const EXTEND_REASONS: Record<string, EwayExtendReason> = { natural_calamity: 1, law_and_order: 2, transshipment: 4, accident: 5, other: 99 };
+const HOUR = 3600_000;
+
+/** When a bill may be extended: from 8 hours before its validity ends to 8 hours after, and never 360 days or more after it was made. */
+export function ewayExtendWindow(b: { status: string; valid_until: string | Date | null; generated_at: string | Date | null }, now = new Date()): { open: boolean; opensAt: string | null; closesAt: string | null } {
+  if (!['active', 'extended'].includes(b.status) || !b.valid_until) return { open: false, opensAt: null, closesAt: null };
+  const end = new Date(b.valid_until).getTime();
+  let closes = end + 8 * HOUR;
+  if (b.generated_at) closes = Math.min(closes, new Date(b.generated_at).getTime() + 360 * 24 * HOUR);
+  const opens = end - 8 * HOUR;
+  return { open: now.getTime() >= opens && now.getTime() <= closes, opensAt: new Date(opens).toISOString(), closesAt: new Date(closes).toISOString() };
+}
+
+export interface EwayExtendInput {
+  reason: string; remark: string;
+  /** Where the goods are now. */
+  place: string; stateCode: string; pincode: string; address?: string | null;
+  /** Kilometres still to go, not more than the distance on the bill. */
+  remainingKm: string | number;
+  /** 1 road, 2 rail, 3 air, 4 ship, 5 in transit (waiting somewhere, not moving). */
+  mode: string;
+  vehicleNo?: string | null; transDocNo?: string | null; transDocDate?: string | null;
+  /** Only when mode is 5: R on the road, W in a warehouse, O anywhere else. */
+  transitType?: string | null;
+}
+
+const isoToPortalDate = (d: string) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d); return m ? `${m[3]}/${m[2]}/${m[1]}` : null; };
+
+/**
+ * Extends an active bill when the goods cannot arrive in time (a flood, a breakdown, a transshipment). The portal allows it from
+ * 8 hours before the validity ends to 8 hours after, with the reason, where the goods are now and the distance still to go.
+ */
+export async function extendEwayBill(sql: Sql, t: TenantSession, gsp: GspClient, ewayId: string, a: EwayExtendInput, now = new Date()) {
+  const reason = EXTEND_REASONS[a.reason];
+  if (!reason) throw new ValidationError('Choose why the e-way bill needs more time.', 'reason');
+  const remark = str(a.remark, 'Remark', { required: true, max: 50 })!;
+  const place = str(a.place, 'Where the goods are now', { required: true, max: 50 })!;
+  const stateCode = String(a.stateCode ?? '').padStart(2, '0');
+  if (!STATE_NAMES[stateCode]) throw new ValidationError('Choose the state the goods are in now.', 'stateCode');
+  const pincode = String(a.pincode ?? '').trim();
+  if (!/^[1-9]\d{5}$/.test(pincode)) throw new ValidationError('The pincode where the goods are now must be 6 digits.', 'pincode');
+  const km = Number(String(a.remainingKm ?? '').trim());
+  if (!Number.isInteger(km) || km < 1) throw new ValidationError('The distance still to go must be a whole number of kilometres, 1 or more.', 'remainingKm');
+  const mode = String(a.mode ?? '');
+  if (!['1', '2', '3', '4', '5'].includes(mode)) throw new ValidationError('Choose how the goods travel now.', 'mode');
+  const vehicleNo = (a.vehicleNo ?? '').replace(/[\s-]/g, '').toUpperCase();
+  if (mode === '1' && !VEHICLE_NUMBER.test(vehicleNo)) throw new ValidationError('By road, give the vehicle number, like MH12AB1234.', 'vehicleNo');
+  if (vehicleNo && !VEHICLE_NUMBER.test(vehicleNo)) throw new ValidationError('The vehicle number looks wrong. Write it like MH12AB1234.', 'vehicleNo');
+  const transDocNo = (a.transDocNo ?? '').trim();
+  if (['2', '3', '4'].includes(mode) && !transDocNo) throw new ValidationError('By rail, air or ship, give the transport document number.', 'transDocNo');
+  if (transDocNo.length > 15) throw new ValidationError('The transport document number can be at most 15 characters.', 'transDocNo');
+  const transDocDate = a.transDocDate ? isoToPortalDate(a.transDocDate) : '';
+  if (transDocDate === null) throw new ValidationError('The transport document date is not a date.', 'transDocDate');
+  const transitType = mode === '5' ? String(a.transitType ?? '') : '';
+  if (mode === '5' && !['R', 'W', 'O'].includes(transitType)) throw new ValidationError('Say where the goods are waiting: on the road, in a warehouse or somewhere else.', 'transitType');
+  const address = (a.address ?? '').trim().slice(0, 120);
+
+  const bill = await inTenant(sql, t, 'einvoice.submit', async (tx) => {
+    const [b] = await tx`select id, ewb_number, status, valid_until, generated_at, distance_km from eway_bill where id = ${ewayId} for update`;
+    if (!b) throw new ValidationError('E-way bill not found.');
+    if (!['active', 'extended'].includes(b.status as string) || !b.ewb_number) throw new ValidationError('Only an active e-way bill can be extended.');
+    const w = ewayExtendWindow(b as any, now);
+    if (!w.open) {
+      const when = (iso: string) => new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+      throw new ValidationError(now.getTime() < new Date(w.opensAt!).getTime()
+        ? `This bill can be extended from ${when(w.opensAt!)}, 8 hours before it runs out.`
+        : 'The time to extend this bill has passed. Make a new e-way bill for the rest of the journey.');
+    }
+    if (b.distance_km && km > Number(b.distance_km)) throw new ValidationError(`The distance still to go cannot be more than the ${b.distance_km} km on the bill.`, 'remainingKm');
+    return b;
+  });
+  let r: { validUpto: string };
+  try {
+    r = await gsp.extendEwayBill({
+      ewbNo: Number(bill.ewb_number), vehicleNo, fromPlace: place, fromState: Number(stateCode), fromPincode: Number(pincode), remainingDistance: km,
+      transDocNo, transDocDate, transMode: mode as '1', extnRsnCode: reason, extnRemarks: remark,
+      consignmentStatus: mode === '5' ? 'T' : 'M', transitType: transitType as '', addressLine1: address.slice(0, 40), addressLine2: address.slice(40, 80), addressLine3: address.slice(80, 120),
+    });
+  } catch (e) {
+    if (!isGspError(e)) throw e;
+    throw new ValidationError(e.kind === 'transient' ? 'The GST portal is not available right now. Try again in a few minutes.' : explainEwayError(e.code, e.message));
+  }
+  await inTenant(sql, t, 'einvoice.submit', (tx) => tx`update eway_bill set status = 'extended', valid_until = ${r.validUpto},
+    vehicle_no = coalesce(${vehicleNo || null}, vehicle_no), trans_mode = coalesce(${mode === '5' ? null : mode}, trans_mode) where id = ${ewayId}`);
+  return { ok: true, validUntil: r.validUpto };
 }
 
 /**
