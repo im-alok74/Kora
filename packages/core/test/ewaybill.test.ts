@@ -3,7 +3,7 @@ import { createHttpGsp, EWAY_THRESHOLD_PAISE, ewayDateToIso, ewayUnit, ewayValid
 import { gstinCheckChar } from '@kora/tax';
 import { makeTestDb, type TestDb } from '@kora/db/src/testing.js';
 import {
-  addMember, cancelEwayBill, createBusiness, createEwayBill, createParty, ewayAdvice, ewayExtendWindow, ewayOverview, extendEwayBill, ewayPortalJson, issueDocument, resolveTenant, saveDraft, updateBusinessProfile,
+  addMember, cancelEwayBill, createBusiness, createEwayBill, createParty, ewayAdvice, ewayExtendWindow, ewayOverview, extendEwayBill, updateEwayVehicle, ewayPortalJson, issueDocument, resolveTenant, saveDraft, updateBusinessProfile,
   type TenantSession,
 } from '../src/index.js';
 
@@ -189,6 +189,32 @@ describe('making an e-way bill for an issued invoice', () => {
       // too late: 8 hours after the end the bill is closed for good
       const latest = (await ewayOverview(db.web, owner, id)).bills[0]!;
       await expect(extendEwayBill(db.web, owner, gsp(), billId, flood, new Date(new Date(latest.valid_until as string).getTime() + 9 * 3600_000))).rejects.toThrow(/time to extend this bill has passed/);
+    } finally { clock = start; }
+  });
+  it('adds the vehicle to a bill made without one, then changes it after a breakdown, only while the bill is valid', async () => {
+    const start = clock;
+    try {
+      const id = await invoice(ka, [{ name: 'Steel rods', hsn: '7214', qty: '10', rate: '6000' }]);
+      await createEwayBill(db.web, owner, gsp(), id, { distanceKm: 840, transporterId: FROM });           // Part B left to later
+      const billId = (await ewayOverview(db.web, owner, id)).bills[0]!.id as string;
+      expect((await ewayOverview(db.web, owner, id)).bills[0]).toMatchObject({ vehicle_no: null });
+      const leave = { reason: 'first_time', remark: 'First vehicle', place: 'Pune', stateCode: '27', mode: '1', vehicleNo: 'mh 12 ab 1234' };
+      await expect(updateEwayVehicle(db.web, owner, gsp(), billId, { ...leave, vehicleNo: '' })).rejects.toThrow(/By road, give the vehicle number/);
+      await expect(updateEwayVehicle(db.web, owner, gsp(), billId, { ...leave, mode: '3', vehicleNo: '' })).rejects.toThrow(/transport document number/);
+      await expect(updateEwayVehicle(db.web, owner, gsp(), billId, { ...leave, stateCode: '00' })).rejects.toThrow(/Choose the state/);
+      await expect(updateEwayVehicle(db.web, accountant, gsp(), billId, leave)).rejects.toThrow();
+      // the vehicle goes on a day later; the 5 days for 840 km start then
+      clock = new Date(start.getTime() + 24 * 3600_000);
+      const first = await updateEwayVehicle(db.web, owner, gsp(), billId, leave, clock);
+      expect(new Date(first.validUntil!).getTime()).toBe(clock.getTime() + 5 * 24 * 3600_000);
+      expect((await ewayOverview(db.web, owner, id)).bills[0]).toMatchObject({ vehicle_no: 'MH12AB1234', trans_mode: '1' });
+      // a breakdown: new vehicle, same validity
+      await expect(updateEwayVehicle(db.web, owner, gsp(), billId, { ...leave, vehicleNo: 'MH14CD5678' }, clock)).rejects.toThrow(/already has a vehicle/);
+      const swap = await updateEwayVehicle(db.web, owner, gsp(), billId, { ...leave, reason: 'breakdown', remark: 'Axle broke near Satara', place: 'Satara', vehicleNo: 'MH14CD5678' }, clock);
+      expect(swap.validUntil).toBe(first.validUntil);
+      expect((await ewayOverview(db.web, owner, id)).bills[0]).toMatchObject({ vehicle_no: 'MH14CD5678' });
+      // after the end, only an extension helps
+      await expect(updateEwayVehicle(db.web, owner, gsp(), billId, { ...leave, reason: 'other', vehicleNo: 'MH14CD9999' }, new Date(new Date(first.validUntil!).getTime() + 60_000))).rejects.toThrow(/has run out/);
     } finally { clock = start; }
   });
   it('works out the extension window, and never past 360 days from the day the bill was made', () => {

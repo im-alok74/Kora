@@ -1,4 +1,4 @@
-import { ewayUnit, isGspError, validateEwayPayload, EWAY_THRESHOLD_PAISE, VEHICLE_NUMBER, type EwayCancelReason, type EwayExtendReason, type EwayPayload, type EwayProblem, type GspClient } from '@kora/adapters';
+import { ewayUnit, isGspError, validateEwayPayload, EWAY_THRESHOLD_PAISE, VEHICLE_NUMBER, type EwayCancelReason, type EwayExtendReason, type EwayPayload, type EwayVehicleReason, type EwayProblem, type GspClient } from '@kora/adapters';
 import { STATE_NAMES } from '@kora/tax';
 import type { Sql } from '@kora/db';
 import { getDocumentTx } from './documents.js';
@@ -247,6 +247,58 @@ export async function extendEwayBill(sql: Sql, t: TenantSession, gsp: GspClient,
   }
   await inTenant(sql, t, 'einvoice.submit', (tx) => tx`update eway_bill set status = 'extended', valid_until = ${r.validUpto},
     vehicle_no = coalesce(${vehicleNo || null}, vehicle_no), trans_mode = coalesce(${mode === '5' ? null : mode}, trans_mode) where id = ${ewayId}`);
+  return { ok: true, validUntil: r.validUpto };
+}
+
+const VEHICLE_REASONS: Record<string, EwayVehicleReason> = { breakdown: '1', transshipment: '2', other: '3', first_time: '4' };
+
+export interface EwayVehicleInput {
+  /** first_time when the bill was made without a vehicle; breakdown, transshipment or other when it changes. */
+  reason: string; remark: string;
+  /** Where the goods leave from with this vehicle. */
+  place: string; stateCode: string;
+  mode: string; vehicleNo?: string | null; transDocNo?: string | null; transDocDate?: string | null;
+}
+
+/**
+ * Puts the vehicle (Part B) on a bill that was made without one, or changes it on the way. Only while the bill is valid. When the
+ * first vehicle goes on, the validity starts then, so the new end the portal gives is stored.
+ */
+export async function updateEwayVehicle(sql: Sql, t: TenantSession, gsp: GspClient, ewayId: string, a: EwayVehicleInput, now = new Date()) {
+  const reasonCode = VEHICLE_REASONS[a.reason];
+  if (!reasonCode) throw new ValidationError('Choose why the vehicle is added or changed.', 'reason');
+  const remark = str(a.remark, 'Remark', { required: true, max: 50 })!;
+  const place = str(a.place, 'Where the goods leave from', { required: true, max: 50 })!;
+  const stateCode = String(a.stateCode ?? '').padStart(2, '0');
+  if (!STATE_NAMES[stateCode]) throw new ValidationError('Choose the state the goods leave from.', 'stateCode');
+  const mode = String(a.mode ?? '');
+  if (!['1', '2', '3', '4'].includes(mode)) throw new ValidationError('Choose how the goods travel.', 'mode');
+  const vehicleNo = (a.vehicleNo ?? '').replace(/[\s-]/g, '').toUpperCase();
+  if (mode === '1' && !VEHICLE_NUMBER.test(vehicleNo)) throw new ValidationError('By road, give the vehicle number, like MH12AB1234.', 'vehicleNo');
+  if (vehicleNo && !VEHICLE_NUMBER.test(vehicleNo)) throw new ValidationError('The vehicle number looks wrong. Write it like MH12AB1234.', 'vehicleNo');
+  const transDocNo = (a.transDocNo ?? '').trim();
+  if (['2', '3', '4'].includes(mode) && !transDocNo) throw new ValidationError('By rail, air or ship, give the transport document number.', 'transDocNo');
+  if (transDocNo.length > 15) throw new ValidationError('The transport document number can be at most 15 characters.', 'transDocNo');
+  const transDocDate = a.transDocDate ? isoToPortalDate(a.transDocDate) : '';
+  if (transDocDate === null) throw new ValidationError('The transport document date is not a date.', 'transDocDate');
+
+  const bill = await inTenant(sql, t, 'einvoice.submit', async (tx) => {
+    const [b] = await tx`select id, ewb_number, status, valid_until, vehicle_no from eway_bill where id = ${ewayId} for update`;
+    if (!b) throw new ValidationError('E-way bill not found.');
+    if (!['active', 'extended'].includes(b.status as string) || !b.ewb_number) throw new ValidationError('Only an active e-way bill can have its vehicle changed.');
+    if (b.valid_until && now.getTime() > new Date(b.valid_until as string).getTime()) throw new ValidationError('This e-way bill has run out, so its vehicle cannot be changed. Extend it first, within 8 hours of the end.');
+    if (reasonCode === '4' && b.vehicle_no) throw new ValidationError('This bill already has a vehicle. Choose breakdown, transshipment or other to change it.', 'reason');
+    return b;
+  });
+  let r: { validUpto: string | null };
+  try {
+    r = await gsp.updateEwayVehicle({ ewbNo: Number(bill.ewb_number), vehicleNo, fromPlace: place, fromState: Number(stateCode), reasonCode, reasonRem: remark, transDocNo, transDocDate, transMode: mode as '1', vehicleType: 'R' });
+  } catch (e) {
+    if (!isGspError(e)) throw e;
+    throw new ValidationError(e.kind === 'transient' ? 'The GST portal is not available right now. Try again in a few minutes.' : explainEwayError(e.code, e.message));
+  }
+  await inTenant(sql, t, 'einvoice.submit', (tx) => tx`update eway_bill set vehicle_no = ${vehicleNo || null}, trans_mode = ${mode},
+    valid_until = coalesce(${r.validUpto}::timestamptz, valid_until) where id = ${ewayId}`);
   return { ok: true, validUntil: r.validUpto };
 }
 

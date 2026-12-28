@@ -45,7 +45,7 @@ record('T4b-xtenant', 'upload', 'B attaches a file to A\'s invoice', x.status >=
 // Public client upload link (CA module)
 const ca = new Client(); const owner = await newUser('ca'); owner.headers['x-forwarded-for'] = '10.4.4.4';
 await owner.post('/api/ca/firm', { name: 'PT Firm' });
-const gst = (await import('./gstin.mjs')).gstin('27', String(Math.floor(1000 + Math.random() * 8999)));
+const gst = (await import('./gstin.mjs')).uniqueGstin('27');
 await owner.post('/api/ca/clients', { legalName: 'PT Client', registrations: [{ gstin: gst }] });
 await owner.post('/api/ca/engagements/generate', { period: '2026-08' });
 const eng = (await owner.get('/api/ca/engagements?period=2026-08')).json?.engagements?.[0]?.id;

@@ -77,6 +77,37 @@ test('a bill near its end offers Extend, asks where the goods are, and shows the
   await expect(panel.getByRole('alert').filter({ hasText: '8 hours before it ends to 8 hours after' })).toBeVisible();
 });
 
+test('a bill made without a vehicle gets one added, and the vehicle can be changed after a breakdown', async ({ page, context }) => {
+  const u = await signedIn(context);
+  const b = await makeBusiness(u.userId);
+  const id = await goodsInvoice(page, b.businessId, '6000');
+  const made = await (await page.request.post(`/api/documents/${id}/eway`, { data: { transport: { distanceKm: '400', transporterId: gstin('27') } } })).json();
+  expect(made.ewbNumber).toMatch(/^\d{12}$/);
+  await page.goto(`/app/invoices/${id}`);
+  const panel = page.getByRole('region', { name: 'E-way bill' });
+  const row = panel.getByRole('table', { name: 'E-way bills made' }).getByRole('row').nth(1);
+  await row.getByRole('button', { name: 'Add vehicle' }).click();
+  let form = panel.getByRole('form', { name: 'Vehicle for the e-way bill' });
+  await expect(form.getByLabel('Why')).toHaveCount(0);                                              // the first vehicle needs no reason
+  await form.getByLabel('Leaving from').fill('Pune');
+  await form.getByLabel('State').selectOption('27');
+  await form.getByLabel('Vehicle number').fill('mh12ab1234');
+  await form.getByRole('button', { name: 'Add the vehicle' }).click();
+  await expect(panel.getByRole('status').filter({ hasText: 'Vehicle added to the e-way bill.' })).toBeVisible();
+  await expect(row).toContainText('MH12AB1234');
+
+  await row.getByRole('button', { name: 'Change vehicle' }).click();
+  form = panel.getByRole('form', { name: 'Vehicle for the e-way bill' });
+  await form.getByLabel('Why').selectOption('breakdown');
+  await form.getByLabel('Remark').fill('Axle broke near Satara');
+  await form.getByLabel('Leaving from').fill('Satara');
+  await form.getByLabel('State').selectOption('27');
+  await form.getByLabel('Vehicle number').fill('MH14CD5678');
+  await form.getByRole('button', { name: 'Change the vehicle' }).click();
+  await expect(panel.getByRole('status').filter({ hasText: 'Vehicle changed on the e-way bill.' })).toBeVisible();
+  await expect(row).toContainText('MH14CD5678');
+});
+
 test('the JSON for the portal can be downloaded, and a service invoice is told it needs none', async ({ page, context }) => {
   const u = await signedIn(context);
   const b = await makeBusiness(u.userId);

@@ -106,7 +106,7 @@ const ist = (d: Date) => new Date(d.getTime() + 330 * 60_000).toISOString().slic
 export function createMockGspServer(opts: MockGspOptions = {}): { server: Server; reset(): void; registered(): Registered[] } {
   const now = opts.now ?? (() => new Date());
   const byIrn = new Map<string, Registered>();
-  const ewb = new Map<string, { no: string; key: string; at: Date; validUpto: Date; km: number; cancelledAt?: Date }>();
+  const ewb = new Map<string, { no: string; key: string; at: Date; validUpto: Date; km: number; vehicle: string; cancelledAt?: Date }>();
   let ewbSeq = 331000000000 + Math.floor(Math.random() * 1e8) * 10;   // the test database outlives the mock, so numbers must not repeat between runs
   const eway = (d: Date) => { const t = new Date(d.getTime() + 330 * 60_000); const h = t.getUTCHours(); const p = (n: number) => String(n).padStart(2, '0'); return `${p(t.getUTCDate())}/${p(t.getUTCMonth() + 1)}/${t.getUTCFullYear()} ${p(h % 12 === 0 ? 12 : h % 12)}:${p(t.getUTCMinutes())}:${p(t.getUTCSeconds())} ${h >= 12 ? 'PM' : 'AM'}`; };
   const attempts = new Map<string, number>();
@@ -181,7 +181,7 @@ export function createMockGspServer(opts: MockGspOptions = {}): { server: Server
         const prior = [...ewb.values()].find((e) => e.key === key && !e.cancelledAt);
         if (prior) return fail(res, '604', `An e-way bill (${prior.no}) already exists for this document.`);
         const at = now();
-        const e = { no: String(++ewbSeq), key, at, km: Number(p.transDistance), validUpto: new Date(at.getTime() + ewayValidityDays(Number(p.transDistance)) * 24 * 3600_000) };
+        const e = { no: String(++ewbSeq), key, at, km: Number(p.transDistance), vehicle: String(p.vehicleNo ?? ''), validUpto: new Date(at.getTime() + ewayValidityDays(Number(p.transDistance)) * 24 * 3600_000) };
         ewb.set(e.no, e);
         return send(res, 200, { Status: 1, Data: { ewayBillNo: Number(e.no), ewayBillDate: eway(e.at), validUpto: eway(e.validUpto) } });
       }
@@ -216,6 +216,25 @@ export function createMockGspServer(opts: MockGspOptions = {}): { server: Server
         if (['2', '3', '4'].includes(mode) && !String(p.transDocNo ?? '').trim()) return fail(res, '373', 'A transport document number is needed for rail, air or ship.');
         e.validUpto = new Date(Math.max(at.getTime(), e.validUpto.getTime()) + ewayValidityDays(left) * 24 * 3600_000);
         return send(res, 200, { Status: 1, Data: { ewayBillNo: Number(e.no), updatedDate: eway(at), validUpto: eway(e.validUpto) } });
+      }
+
+      // Part B: only on a live bill. The first vehicle starts the validity; a change keeps it.
+      if (req.method === 'POST' && url.pathname === '/ewaybill/vehicle') {
+        const p = await body(req);
+        const e = p?.ewbNo ? ewb.get(String(p.ewbNo)) : undefined;
+        if (!e) return fail(res, '312', 'The e-way bill was not found.');
+        if (e.cancelledAt) return fail(res, '313', 'The e-way bill is cancelled.');
+        const at = now();
+        if (at.getTime() > e.validUpto.getTime()) return fail(res, '343', 'The e-way bill has expired, so its vehicle cannot be changed.');
+        if (!['1', '2', '3', '4'].includes(String(p.reasonCode)) || !String(p.reasonRem ?? '').trim()) return fail(res, '344', 'Give a reason code and remarks for the vehicle update.');
+        if (!String(p.fromPlace ?? '').trim() || !(Number(p.fromState) >= 1 && Number(p.fromState) <= 99)) return fail(res, '345', 'Give the place and state the goods leave from.');
+        const mode = String(p.transMode);
+        if (mode === '1' && !String(p.vehicleNo ?? '').trim()) return fail(res, '303', 'Vehicle number is required');
+        if (['2', '3', '4'].includes(mode) && !String(p.transDocNo ?? '').trim()) return fail(res, '346', 'A transport document number is needed for rail, air or ship.');
+        const first = !e.vehicle;
+        e.vehicle = String(p.vehicleNo ?? '');
+        if (first) e.validUpto = new Date(at.getTime() + ewayValidityDays(e.km) * 24 * 3600_000);
+        return send(res, 200, { Status: 1, Data: { vehUpdDate: eway(at), validUpto: eway(e.validUpto) } });
       }
 
       if (req.method === 'GET' && url.pathname === '/einvoice/by-document') {

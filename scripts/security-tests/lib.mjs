@@ -47,7 +47,7 @@ export async function newUser(tag = 'u') {
 /** A user with a registered business and a customer, an item and one issued invoice. */
 export async function seededOwner(tag = 'owner') {
   const c = await newUser(tag);
-  const gst = (await import('./gstin.mjs')).gstin('27', String(Math.floor(1000 + Math.random() * 8999)));
+  const gst = (await import('./gstin.mjs')).uniqueGstin('27');
   const b = await c.post('/api/businesses', { legalName: `${tag} Traders ${uniq()}`, gstin: gst, stateCode: '27', registrationType: 'regular' });
   if (b.status !== 201) throw new Error('business: ' + b.status + b.text);
   c.businessId = b.json.businessId;
