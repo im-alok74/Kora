@@ -19,10 +19,27 @@ export interface EwayPayload {
 }
 
 /** Units the portal accepts (the same list as for e-invoices, the ones a shop is likely to use). Anything else goes in as OTH. */
-export const EWAY_UNITS = new Set(['BAG', 'BAL', 'BDL', 'BOX', 'BTL', 'BUN', 'CAN', 'CBM', 'CMS', 'CTN', 'DOZ', 'DRM', 'GMS', 'KGS', 'KLR', 'KME', 'LTR', 'MLT', 'MTR', 'MTS', 'NOS', 'PAC', 'PCS', 'PRS', 'QTL', 'ROL', 'SET', 'SQF', 'SQM', 'TBS', 'TGM', 'THD', 'TON', 'TUB', 'UNT', 'YDS', 'OTH']);
-export const ewayUnit = (u: string | null | undefined) => { const x = String(u ?? '').toUpperCase(); return EWAY_UNITS.has(x) ? x : 'OTH'; };
+/** The portal's unit list (Master codes List, "Unit"). Anything else goes as OTH. */
+export const EWAY_UNITS = new Set(['BAG', 'BAL', 'BDL', 'BKL', 'BOU', 'BOX', 'BTL', 'BUN', 'CAN', 'CBM', 'CCM', 'CMS', 'CTN', 'DOZ', 'DRM', 'GGK', 'GMS', 'GRS', 'GYD', 'KGS', 'KLR', 'KME', 'LTR',
+  'MLT', 'MTR', 'MTS', 'NOS', 'PAC', 'PCS', 'PRS', 'QTL', 'ROL', 'SET', 'SQF', 'SQM', 'SQY', 'TBS', 'TGM', 'THD', 'TON', 'TUB', 'UGS', 'UNT', 'YDS', 'OTH']);
+/** The words people type as an item's unit, mapped to the portal's code, so "kg" goes as KGS and not OTH. */
+const UNIT_WORDS: Record<string, string> = {
+  KG: 'KGS', KGS: 'KGS', KILO: 'KGS', KILOGRAM: 'KGS', KILOGRAMS: 'KGS', G: 'GMS', GM: 'GMS', GRAM: 'GMS', GRAMS: 'GMS', L: 'LTR', LT: 'LTR', LITRE: 'LTR', LITRES: 'LTR', LITER: 'LTR', LITERS: 'LTR',
+  ML: 'MLT', M: 'MTR', METRE: 'MTR', METRES: 'MTR', METER: 'MTR', METERS: 'MTR', CM: 'CMS', KM: 'KME', UNIT: 'UNT', UNITS: 'UNT', NO: 'NOS', NUMBER: 'NOS', NUMBERS: 'NOS',
+  PC: 'PCS', PIECE: 'PCS', PIECES: 'PCS', PAIR: 'PRS', PAIRS: 'PRS', PACK: 'PAC', PACKS: 'PAC', PACKET: 'PAC', ROLL: 'ROL', ROLLS: 'ROL', DOZEN: 'DOZ', TONNE: 'TON', TONNES: 'TON',
+  QUINTAL: 'QTL', BOTTLE: 'BTL', BOTTLES: 'BTL', BUNDLE: 'BDL', BUNDLES: 'BDL', CARTON: 'CTN', CARTONS: 'CTN', SQFT: 'SQF', SQMT: 'SQM', DRUM: 'DRM', DRUMS: 'DRM',
+};
+export const ewayUnit = (u: string | null | undefined) => {
+  const x = String(u ?? '').trim().toUpperCase().replace(/[.\s]/g, '');
+  return EWAY_UNITS.has(x) ? x : UNIT_WORDS[x] ?? 'OTH';
+};
 
-export const VEHICLE_NUMBER = /^[A-Z]{2}[0-9]{1,2}[A-Z]{0,3}[0-9]{4}$/;
+/**
+ * Vehicle numbers the portal accepts (Master codes List, "Valid Formats of Vehicle Numbers"): AB121234, AB12A1234, AB12AB1234,
+ * AB12ABC1234, AB123A1234, ABC1234, a defence vehicle DF and 6 more, and a temporary (TM), Bhutan (BP) or Nepal (NP) registration of
+ * at least 7 characters. One-digit RTO numbers such as DL1CAB1234 are kept, as before.
+ */
+export const VEHICLE_NUMBER = /^(?:[A-Z]{2}[0-9]{1,2}[A-Z]{0,3}[0-9]{4}|[A-Z]{2}[0-9]{3}[A-Z][0-9]{4}|[A-Z]{3}[0-9]{4}|DF[A-Z0-9]{6}|(?:TM|BP|NP)[A-Z0-9]{5,13})$/;
 const DOC_NO = /^[A-Za-z0-9][A-Za-z0-9/-]{0,15}$/;
 const DATE = /^\d{2}\/\d{2}\/\d{4}$/;
 const rupees = (n: number) => Math.round(n * 100);

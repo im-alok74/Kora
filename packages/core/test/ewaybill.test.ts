@@ -46,8 +46,12 @@ describe('the e-way bill rules', () => {
   });
   it('checks vehicle numbers, units and the portal\'s date format', () => {
     for (const ok of ['MH12AB1234', 'KA01A1234', 'DL1CAB1234', 'GJ05BX9999']) expect(VEHICLE_NUMBER.test(ok), ok).toBe(true);
-    for (const bad of ['MH12AB123', '12MH1234', 'MH-12-AB-1234', '']) expect(VEHICLE_NUMBER.test(bad), bad).toBe(false);
+    // every format on the portal's master list
+    for (const ok of ['AB121234', 'AB12A1234', 'AB12AB1234', 'ABC1234', 'AB123A1234', 'AB12ABC1234', 'DF123456', 'TM12345', 'TMAB12345678901', 'BP12345', 'NP1234567']) expect(VEHICLE_NUMBER.test(ok), ok).toBe(true);
+    for (const bad of ['MH12AB123', '12MH1234', 'MH-12-AB-1234', '', 'TM1234', 'DFAB12', 'ABCD1234', 'TMAB123456789012']) expect(VEHICLE_NUMBER.test(bad), bad).toBe(false);
     expect(ewayUnit('kgs')).toBe('KGS'); expect(ewayUnit('widgets')).toBe('OTH'); expect(ewayUnit(null)).toBe('OTH');
+    // what people type as a unit goes as the portal's code, and the portal's own codes pass through
+    for (const [typed, code] of [['kg', 'KGS'], ['Kg.', 'KGS'], ['litre', 'LTR'], ['pc', 'PCS'], ['pair', 'PRS'], ['nos', 'NOS'], ['sq ft', 'SQF'], ['unit', 'UNT'], ['UGS', 'UGS'], ['GGK', 'GGK']]) expect(ewayUnit(typed), typed).toBe(code);
     expect(ewayDateToIso('20/10/2026 12:01:00 PM')).toBe('2026-10-20T06:31:00.000Z');
     expect(ewayDateToIso('20/10/2026 12:01:00 AM')).toBe('2026-10-19T18:31:00.000Z');
     expect(ewayDateToIso('20/10/2026 11:59:00 PM')).toBe('2026-10-20T18:29:00.000Z');
