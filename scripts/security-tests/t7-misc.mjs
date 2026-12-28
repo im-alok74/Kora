@@ -1,7 +1,7 @@
 // T7: payment webhook forgery, API keys, customer portal, rate limits, and the CA module.
 import { createHmac } from 'node:crypto';
 import { Client, record, seededOwner, newUser, uniq, findings } from './lib.mjs';
-import { gstin } from './gstin.mjs';
+import { gstin, uniqueGstin } from './gstin.mjs';
 const o = await seededOwner('m7');
 
 // --- payment webhooks
@@ -85,7 +85,7 @@ const o = await seededOwner('m7');
 {
   const a = await newUser('caA'), b = await newUser('caB'); a.headers['x-forwarded-for'] = '10.3.3.1'; b.headers['x-forwarded-for'] = '10.3.3.2';
   await a.post('/api/ca/firm', { name: 'Firm A' }); await b.post('/api/ca/firm', { name: 'Firm B' });
-  const g = gstin('27', String(Math.floor(1000 + Math.random() * 8999)));
+  const g = uniqueGstin('27');
   const c = await a.post('/api/ca/clients', { legalName: 'Client of A', registrations: [{ gstin: g }] });
   await a.post('/api/ca/engagements/generate', { period: '2026-08' });
   const eng = (await a.get('/api/ca/engagements?period=2026-08')).json?.engagements?.[0]?.id; const cid = c.json?.id;
