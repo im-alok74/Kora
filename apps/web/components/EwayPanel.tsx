@@ -70,7 +70,7 @@ export default function EwayPanel({ documentId, canWrite }: { documentId: string
             <div><label htmlFor="ex-km">Km still to go</label><input id="ex-km" inputMode="numeric" value={ext.remainingKm} onChange={setE('remainingKm')} required /></div>
           </div>
           <div className="row">
-            <div><label htmlFor="ex-mode">The goods are</label><select id="ex-mode" value={ext.mode} onChange={setE('mode')}>{NOW_MODES.map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+            <div><label htmlFor="ex-mode">Travelling by</label><select id="ex-mode" value={ext.mode} onChange={setE('mode')}>{NOW_MODES.map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
             {ext.mode === '1' && <div><label htmlFor="ex-veh">Vehicle number</label><input id="ex-veh" value={ext.vehicleNo} onChange={setE('vehicleNo')} placeholder="MH12AB1234" required /></div>}
             {['2', '3', '4'].includes(ext.mode) && <>
               <div><label htmlFor="ex-doc">Transport document number</label><input id="ex-doc" maxLength={15} value={ext.transDocNo} onChange={setE('transDocNo')} required /></div>

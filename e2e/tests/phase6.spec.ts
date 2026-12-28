@@ -68,7 +68,7 @@ test('a bill near its end offers Extend, asks where the goods are, and shows the
   await form.getByLabel('Km still to go').fill('900');
   await form.getByRole('button', { name: 'Extend the bill' }).click();
   await expect(panel.getByRole('alert').filter({ hasText: 'cannot be more than the 150 km on the bill' })).toBeVisible();
-  await form.getByLabel('The goods are').selectOption('5');
+  await form.getByLabel('Travelling by').selectOption('5');
   await expect(form.getByLabel('Vehicle number')).toHaveCount(0);
   await expect(form.getByLabel('Waiting where')).toBeVisible();
   // the partner still holds the real end (a day away), so it refuses; the refusal reaches the person as a sentence
