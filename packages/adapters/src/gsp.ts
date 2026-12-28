@@ -45,7 +45,17 @@ export interface GspClient {
   cancelEwayBill(a: { ewbNo: string; reason: EwayCancelReason; remark: string }): Promise<{ ewbNo: string; cancelDate: string }>;
   /** Extends a bill's validity, only from 8 hours before it runs out to 8 hours after. The body is the portal's EXTENDVALIDITY JSON. */
   extendEwayBill(a: EwayExtension): Promise<{ ewbNo: string; updatedDate: string; validUpto: string }>;
+  /** Puts a vehicle (Part B) on a bill, or changes it after a breakdown or a transshipment. The portal's VEHEWB JSON. */
+  updateEwayVehicle(a: EwayVehicleUpdate): Promise<{ vehUpdDate: string; validUpto: string | null }>;
 }
+
+/** The portal's Part B update request (API 1.03, "Update Part B / Vehicle Number Update"). */
+export interface EwayVehicleUpdate {
+  ewbNo: number; vehicleNo: string; fromPlace: string; fromState: number; reasonCode: EwayVehicleReason; reasonRem: string;
+  transDocNo: string; transDocDate: string; transMode: '1' | '2' | '3' | '4'; vehicleType: 'R' | 'O';
+}
+/** 1 break down, 2 transshipment, 3 others, 4 first time (the portal's master codes list). */
+export type EwayVehicleReason = '1' | '2' | '3' | '4';
 
 /**
  * The portal's extend-validity request (docs.ewaybillgst.gov.in, API 1.03, "Extend Validity"). transMode 1 to 4 means the goods
@@ -149,6 +159,13 @@ export function createHttpGsp(cfg: { baseUrl: string; token?: string; timeoutMs?
       const code = r.ErrorCode ?? 'UNKNOWN';
       if (['5001', '5002', '503'].includes(code)) throw new GspError('transient', code, r.ErrorMessage ?? 'Portal busy');
       throw new GspError('validation', code, r.ErrorMessage ?? 'The portal refused to extend the e-way bill.');
+    },
+    async updateEwayVehicle(a) {
+      const r = await call<any>('POST', '/ewaybill/vehicle', a);
+      if (r.Status === 1 && r.Data) return { vehUpdDate: ewayDateToIso(r.Data.vehUpdDate), validUpto: r.Data.validUpto ? ewayDateToIso(r.Data.validUpto) : null };
+      const code = r.ErrorCode ?? 'UNKNOWN';
+      if (['5001', '5002', '503'].includes(code)) throw new GspError('transient', code, r.ErrorMessage ?? 'Portal busy');
+      throw new GspError('validation', code, r.ErrorMessage ?? 'The portal refused the vehicle update.');
     },
     async getIrnByDocument(a) {
       const q = new URLSearchParams({ gstin: a.sellerGstin, typ: a.docType, no: a.docNo, dt: a.docDate });

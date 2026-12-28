@@ -22,5 +22,6 @@ export function createLazyGsp(env: Record<string, string | undefined> = process.
     generateEwayBill: async (p) => get().generateEwayBill(p),
     cancelEwayBill: async (a) => get().cancelEwayBill(a),
     extendEwayBill: async (a) => get().extendEwayBill(a),
+    updateEwayVehicle: async (a) => get().updateEwayVehicle(a),
   };
 }
