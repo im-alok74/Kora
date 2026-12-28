@@ -113,6 +113,62 @@ export async function notifications(sql: Sql, t: TenantSession): Promise<{ today
   return { today, notices: out };
 }
 
+// ---------------------------------------------------------------- how a customer pays, against the due date
+export interface PaidRecord {
+  /** The invoice's due date, YYYY-MM-DD. */
+  due: string;
+  /** The day the last rupee came in, or null while something is still owed. */
+  settledOn: string | null;
+  /** True for a bad debt that was written off. */
+  writtenOff: boolean;
+}
+export type PaymentRisk = 'unknown' | 'low' | 'medium' | 'high';
+export interface PaymentRecord {
+  risk: PaymentRisk;
+  /** Invoices that can be judged: paid, written off, or past due. */
+  judged: number;
+  onTime: number;
+  late: number;
+  /** Average days past the due date, over the invoices that were late (paid late, written off or still overdue). */
+  averageDaysLate: number | null;
+  /** The plain sentence shown to the owner. */
+  summary: string;
+}
+
+const dayNo = (d: string) => Math.floor(Date.parse(`${d}T00:00:00Z`) / 86_400_000);
+
+/**
+ * Late-payment risk from what actually happened, newest invoices first, so an owner can decide how much credit to give. An invoice
+ * counts once it is paid, written off, or past due and still open. Paid on or before the due date is on time. Written off counts as
+ * late by the days from the due date to today. Needs 3 judged invoices before it says anything; the rules are simple on purpose so
+ * the sentence can say why.
+ */
+export function paymentRecord(rows: PaidRecord[], today: string): PaymentRecord {
+  const t = dayNo(today);
+  let onTime = 0;
+  const lateDays: number[] = [];
+  let worstOpen = 0;
+  for (const r of rows) {
+    const due = dayNo(r.due);
+    if (r.settledOn && !r.writtenOff) {
+      const d = dayNo(r.settledOn) - due;
+      if (d <= 0) onTime++; else lateDays.push(d);
+    } else if (r.writtenOff || t > due) {
+      lateDays.push(Math.max(1, t - due));
+      if (!r.writtenOff) worstOpen = Math.max(worstOpen, t - due);
+      else worstOpen = Math.max(worstOpen, 90);
+    }
+  }
+  const judged = onTime + lateDays.length;
+  const avg = lateDays.length ? Math.round(lateDays.reduce((a, b) => a + b, 0) / lateDays.length) : null;
+  if (judged < 3) return { risk: 'unknown', judged, onTime, late: lateDays.length, averageDaysLate: avg, summary: 'Not enough paid or overdue invoices yet to say how this customer pays.' };
+  const share = lateDays.length / judged;
+  const risk: PaymentRisk = share >= 0.5 || (avg ?? 0) > 30 || worstOpen > 60 ? 'high' : share <= 0.2 && (avg ?? 0) <= 7 ? 'low' : 'medium';
+  const lateText = lateDays.length === 0 ? 'none late' : `${lateDays.length} late by ${avg} day${avg === 1 ? '' : 's'} on average`;
+  const head = risk === 'low' ? 'Usually pays on time' : risk === 'high' ? 'Often pays late' : 'Sometimes pays late';
+  return { risk, judged, onTime, late: lateDays.length, averageDaysLate: avg, summary: `${head}: ${onTime} of the last ${judged} invoices on time, ${lateText}.` };
+}
+
 // ---------------------------------------------------------------- one customer, all of it
 /** Everything about a customer in one place: what they owe, how they pay, and their recent documents and payments. */
 export async function partyOverview(sql: Sql, t: TenantSession, id: string) {
@@ -133,6 +189,13 @@ export async function partyOverview(sql: Sql, t: TenantSession, id: string) {
                              from payment p join payment_allocation a on a.payment_id = p.id join document d on d.id = a.document_id where p.party_id in (select party_family(${id}))`;
     const docs = await tx`select d.id, d.number, d.doc_type, d.status, d.doc_date::text as doc_date, d.grand_total_paise::text as total_paise, d.payment_status, d.currency
                             from document d where d.party_id in (select party_family(${id})) order by d.created_at desc limit 25`;
+    // The last 20 invoices with a due date: when the last rupee came in, and whether the rest was written off.
+    const paid = await tx`select coalesce(d.due_date, d.doc_date)::text as due,
+          case when d.amount_settled_paise >= d.grand_total_paise then
+            (select max(coalesce(p.received_on, a.created_at::date)) from payment_allocation a left join payment p on p.id = a.payment_id where a.document_id = d.id)::text end as settled_on,
+          exists (select 1 from document_write_off w where w.document_id = d.id and w.cancelled_at is null) as written_off
+        from document d where d.party_id in (select party_family(${id})) and d.status = 'issued' and d.doc_type in ('tax_invoice', 'bill_of_supply') and d.grand_total_paise > 0
+       order by d.doc_date desc, d.created_at desc limit 20`;
     const payments = await tx`select p.id, p.received_on::text as received_on, p.amount_paise::text as amount_paise, p.method, p.note from payment p where p.party_id in (select party_family(${id})) order by p.received_on desc, p.created_at desc limit 15`;
     return {
       party: { id: p.id as string, kind: p.kind as string, name: p.name as string, gstin: p.gstin as string | null, phone: p.phone as string | null, email: p.email as string | null, stateCode: p.state_code as string, address: p.billing_address as Record<string, unknown>, since: p.created_at as string, archived: p.archived as boolean },
@@ -140,6 +203,7 @@ export async function partyOverview(sql: Sql, t: TenantSession, id: string) {
         billedPaise: s!.billed as string, invoices: s!.invoices as number, lastBilled: s!.last_billed as string | null,
         outstandingPaise: r!.outstanding as string, overduePaise: r!.overdue as string, openInvoices: r!.open_count as number, maxDaysLate: (r!.max_days_late as number | null) ?? 0,
         receivedPaise: pay!.received as string, averageDaysToPay: pay!.avg_days === null ? null : Math.round(pay!.avg_days as number),
+        paymentRecord: paymentRecord(paid.map((x) => ({ due: x.due as string, settledOn: (x.settled_on as string | null) ?? null, writtenOff: x.written_off as boolean })), today),
       },
       documents: docs, payments,
     };

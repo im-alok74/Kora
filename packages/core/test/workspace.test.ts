@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { makeTestDb, type TestDb } from '@kora/db/src/testing.js';
 import {
-  addMember, addToInbox, bulkDocuments, createBill, createBusiness, createMatter, createParty, globalSearch, issueDocument, notifications, partyOverview, recordPayment, resolveTenant,
+  addMember, addToInbox, bulkDocuments, createBill, createBusiness, createMatter, createParty, globalSearch, issueDocument, notifications, partyOverview, paymentRecord, recordPayment, resolveTenant,
   saveDraft, saveExpense, type TenantSession,
 } from '../src/index.js';
 
@@ -108,6 +108,34 @@ describe('one customer in full', () => {
     expect(BigInt(after.summary.outstandingPaise)).toBe(295000n - 100000n);
     expect(after.summary.averageDaysToPay).toBe(40);
     expect(after.payments[0]).toMatchObject({ method: 'upi', amount_paise: '100000' });
+  });
+  it('judges how a customer pays against the due date, once there are 3 invoices to judge', async () => {
+    const bina = await createParty(db.web, owner, { kind: 'customer', name: 'Bina Traders', stateCode: '27' });
+    const t = today();
+    expect((await partyOverview(db.web, owner, bina))!.summary.paymentRecord).toMatchObject({ risk: 'unknown', judged: 0 });
+    // paid on time, paid 12 days late, still open and 20 days overdue, and one not due yet (not judged)
+    const onTime = await issue({ party: bina, date: addDays(t, -40), due: addDays(t, -30) });
+    await recordPayment(db.web, owner, { documentId: onTime, amount: '1180', method: 'upi', receivedOn: addDays(t, -31) });
+    const late = await issue({ party: bina, date: addDays(t, -40), due: addDays(t, -25) });
+    await recordPayment(db.web, owner, { documentId: late, amount: '500', method: 'upi', receivedOn: addDays(t, -20) });
+    await recordPayment(db.web, owner, { documentId: late, amount: '680', method: 'upi', receivedOn: addDays(t, -13) });   // the last rupee decides
+    await issue({ party: bina, date: addDays(t, -35), due: addDays(t, -20) });
+    await issue({ party: bina, date: t, due: addDays(t, 15) });
+    const r = (await partyOverview(db.web, owner, bina))!.summary.paymentRecord;
+    expect(r).toMatchObject({ judged: 3, onTime: 1, late: 2, averageDaysLate: 16, risk: 'high' });
+    expect(r.summary).toBe('Often pays late: 1 of the last 3 invoices on time, 2 late by 16 days on average.');
+  });
+  it('gives the risk from simple rules: share late, how late, and how long something has been open', () => {
+    const T = '2026-12-28';
+    const paid = (due: string, settledOn: string) => ({ due, settledOn, writtenOff: false });
+    const five = (n: number) => Array.from({ length: n }, () => paid('2026-11-01', '2026-10-30'));
+    expect(paymentRecord(five(2), T)).toMatchObject({ risk: 'unknown', judged: 2 });
+    expect(paymentRecord(five(5), T)).toMatchObject({ risk: 'low', onTime: 5, late: 0, summary: 'Usually pays on time: 5 of the last 5 invoices on time, none late.' });
+    expect(paymentRecord([...five(4), paid('2026-11-01', '2026-11-04')], T)).toMatchObject({ risk: 'low', late: 1, averageDaysLate: 3 });           // 1 in 5, 3 days
+    expect(paymentRecord([...five(3), paid('2026-11-01', '2026-11-11'), paid('2026-11-01', '2026-11-11')], T)).toMatchObject({ risk: 'medium' });  // 2 in 5
+    expect(paymentRecord([...five(4), { due: '2026-10-01', settledOn: null, writtenOff: false }], T)).toMatchObject({ risk: 'high' });             // open 88 days
+    expect(paymentRecord([...five(4), { due: '2026-12-20', settledOn: null, writtenOff: true }], T)).toMatchObject({ risk: 'high' });              // a bad debt
+    expect(paymentRecord([...five(3), { due: '2027-01-10', settledOn: null, writtenOff: false }], T)).toMatchObject({ judged: 3, risk: 'low' });  // not due yet
   });
   it('is not visible from another business, and unknown ids are null', async () => {
     expect(await partyOverview(db.web, other, asha)).toBeNull();
