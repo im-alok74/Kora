@@ -42,6 +42,41 @@ test('an e-way bill is checked, made through the partner, shown with its validit
   await expect(panel.getByRole('button', { name: 'Make the e-way bill' })).toBeVisible();           // a new one can be made
 });
 
+test('a bill near its end offers Extend, asks where the goods are, and shows the portal\'s answer in words', async ({ page, context }) => {
+  const u = await signedIn(context);
+  const b = await makeBusiness(u.userId);
+  const id = await goodsInvoice(page, b.businessId, '6000');
+  const made = await (await page.request.post(`/api/documents/${id}/eway`, { data: { transport: { distanceKm: '150', vehicleNo: 'MH12AB1234' } } })).json();
+  expect(made.ewbNumber).toMatch(/^\d{12}$/);
+  await page.goto(`/app/invoices/${id}`);
+  const panel = page.getByRole('region', { name: 'E-way bill' });
+  const row = panel.getByRole('table', { name: 'E-way bills made' }).getByRole('row').nth(1);
+  // a fresh one-day bill: not yet, and the panel says from when
+  await expect(row).toContainText('can be extended from');
+  await expect(row.getByRole('button', { name: 'Extend' })).toHaveCount(0);
+
+  // two hours before its end in Kora's record: the button appears
+  await db`update eway_bill set valid_until = now() + interval '2 hours' where document_id = ${id}`;
+  await page.reload();
+  await row.getByRole('button', { name: 'Extend' }).click();
+  const form = panel.getByRole('form', { name: 'Extend the e-way bill' });
+  await expect(form.getByLabel('Vehicle number')).toHaveValue('MH12AB1234');
+  await form.getByLabel('Remark').fill('Flood on NH48');
+  await form.getByLabel('Where the goods are now').fill('Belagavi');
+  await form.getByLabel('State').selectOption('29');
+  await form.getByLabel('Pincode').fill('590001');
+  await form.getByLabel('Km still to go').fill('900');
+  await form.getByRole('button', { name: 'Extend the bill' }).click();
+  await expect(panel.getByRole('alert').filter({ hasText: 'cannot be more than the 150 km on the bill' })).toBeVisible();
+  await form.getByLabel('Travelling by').selectOption('5');
+  await expect(form.getByLabel('Vehicle number')).toHaveCount(0);
+  await expect(form.getByLabel('Waiting where')).toBeVisible();
+  // the partner still holds the real end (a day away), so it refuses; the refusal reaches the person as a sentence
+  await form.getByLabel('Km still to go').fill('80');
+  await form.getByRole('button', { name: 'Extend the bill' }).click();
+  await expect(panel.getByRole('alert').filter({ hasText: '8 hours before it ends to 8 hours after' })).toBeVisible();
+});
+
 test('the JSON for the portal can be downloaded, and a service invoice is told it needs none', async ({ page, context }) => {
   const u = await signedIn(context);
   const b = await makeBusiness(u.userId);

@@ -106,7 +106,7 @@ const ist = (d: Date) => new Date(d.getTime() + 330 * 60_000).toISOString().slic
 export function createMockGspServer(opts: MockGspOptions = {}): { server: Server; reset(): void; registered(): Registered[] } {
   const now = opts.now ?? (() => new Date());
   const byIrn = new Map<string, Registered>();
-  const ewb = new Map<string, { no: string; key: string; at: Date; validUpto: Date; cancelledAt?: Date }>();
+  const ewb = new Map<string, { no: string; key: string; at: Date; validUpto: Date; km: number; cancelledAt?: Date }>();
   let ewbSeq = 331000000000 + Math.floor(Math.random() * 1e8) * 10;   // the test database outlives the mock, so numbers must not repeat between runs
   const eway = (d: Date) => { const t = new Date(d.getTime() + 330 * 60_000); const h = t.getUTCHours(); const p = (n: number) => String(n).padStart(2, '0'); return `${p(t.getUTCDate())}/${p(t.getUTCMonth() + 1)}/${t.getUTCFullYear()} ${p(h % 12 === 0 ? 12 : h % 12)}:${p(t.getUTCMinutes())}:${p(t.getUTCSeconds())} ${h >= 12 ? 'PM' : 'AM'}`; };
   const attempts = new Map<string, number>();
@@ -181,7 +181,7 @@ export function createMockGspServer(opts: MockGspOptions = {}): { server: Server
         const prior = [...ewb.values()].find((e) => e.key === key && !e.cancelledAt);
         if (prior) return fail(res, '604', `An e-way bill (${prior.no}) already exists for this document.`);
         const at = now();
-        const e = { no: String(++ewbSeq), key, at, validUpto: new Date(at.getTime() + ewayValidityDays(Number(p.transDistance)) * 24 * 3600_000) };
+        const e = { no: String(++ewbSeq), key, at, km: Number(p.transDistance), validUpto: new Date(at.getTime() + ewayValidityDays(Number(p.transDistance)) * 24 * 3600_000) };
         ewb.set(e.no, e);
         return send(res, 200, { Status: 1, Data: { ewayBillNo: Number(e.no), ewayBillDate: eway(e.at), validUpto: eway(e.validUpto) } });
       }
@@ -195,6 +195,27 @@ export function createMockGspServer(opts: MockGspOptions = {}): { server: Server
         if (now().getTime() - e.at.getTime() > 24 * 3600_000) return fail(res, '315', 'An e-way bill can be cancelled only within 24 hours of generation.');
         e.cancelledAt = now();
         return send(res, 200, { Status: 1, Data: { ewayBillNo: Number(e.no), cancelDate: eway(e.cancelledAt) } });
+      }
+
+      // The rules the portal lists for EXTENDVALIDITY: the window, the reason, where the goods are now, and what is left of the trip.
+      if (req.method === 'POST' && url.pathname === '/ewaybill/extend') {
+        const p = await body(req);
+        const e = p?.ewbNo ? ewb.get(String(p.ewbNo)) : undefined;
+        if (!e) return fail(res, '312', 'The e-way bill was not found.');
+        if (e.cancelledAt) return fail(res, '313', 'The e-way bill is cancelled.');
+        const at = now();
+        if (Math.abs(at.getTime() - e.validUpto.getTime()) > 8 * 3600_000) return fail(res, '366', 'The validity can be extended only from 8 hours before it ends to 8 hours after.');
+        if (at.getTime() - e.at.getTime() > 360 * 24 * 3600_000) return fail(res, '367', 'An e-way bill cannot be extended beyond 360 days of generation.');
+        if (![1, 2, 4, 5, 99].includes(Number(p.extnRsnCode)) || !String(p.extnRemarks ?? '').trim()) return fail(res, '368', 'Give a reason code and remarks for the extension.');
+        if (!String(p.fromPlace ?? '').trim() || !/^\d{6}$/.test(String(p.fromPincode)) || !(Number(p.fromState) >= 1 && Number(p.fromState) <= 99)) return fail(res, '369', 'Give the place, state and pincode where the goods are now.');
+        const left = Number(p.remainingDistance);
+        if (!Number.isInteger(left) || left < 1 || left > e.km) return fail(res, '370', 'The remaining distance cannot be more than the distance on the e-way bill.');
+        const mode = String(p.transMode);
+        if (mode === '5' ? p.consignmentStatus !== 'T' || !['R', 'W', 'O'].includes(String(p.transitType)) : p.consignmentStatus !== 'M' || p.transitType !== '') return fail(res, '371', 'The consignment status and transit type do not match the mode.');
+        if (mode === '1' && !String(p.vehicleNo ?? '').trim()) return fail(res, '372', 'A vehicle number is needed for road transport.');
+        if (['2', '3', '4'].includes(mode) && !String(p.transDocNo ?? '').trim()) return fail(res, '373', 'A transport document number is needed for rail, air or ship.');
+        e.validUpto = new Date(Math.max(at.getTime(), e.validUpto.getTime()) + ewayValidityDays(left) * 24 * 3600_000);
+        return send(res, 200, { Status: 1, Data: { ewayBillNo: Number(e.no), updatedDate: eway(at), validUpto: eway(e.validUpto) } });
       }
 
       if (req.method === 'GET' && url.pathname === '/einvoice/by-document') {

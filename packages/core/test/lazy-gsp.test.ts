@@ -17,7 +17,7 @@ describe('createLazyGsp', () => {
     expect(e!.kind).toBe('auth');
     expect(e!.code).toBe('gsp_not_configured');
     expect(e!.message).toContain('GSP_URL');
-    for (const call of [() => gsp.cancelIrn({ irn: 'x', reason: '1' as never, remark: 'r' }), () => gsp.generateEwayBill({}), () => gsp.cancelEwayBill({ ewbNo: '1', reason: '1' as never, remark: 'r' })]) {
+    for (const call of [() => gsp.cancelIrn({ irn: 'x', reason: '1' as never, remark: 'r' }), () => gsp.generateEwayBill({}), () => gsp.cancelEwayBill({ ewbNo: '1', reason: '1' as never, remark: 'r' }), () => gsp.extendEwayBill({} as never)]) {
       await expect(call()).rejects.toMatchObject({ code: 'gsp_not_configured' });
     }
   });
